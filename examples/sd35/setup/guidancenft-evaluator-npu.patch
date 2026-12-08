@@ -1,0 +1,42 @@
+--- a/evaluation.py
++++ b/evaluation.py
+@@ -20,0 +21 @@
++import torch_npu
+@@ -126 +127 @@
+-    dist.init_process_group("nccl", rank=rank, world_size=world_size)
++    dist.init_process_group("hccl", rank=rank, world_size=world_size)
+@@ -328,0 +330,3 @@
++
++    device = torch.device(f"npu:{local_rank}")
++    torch.npu.set_device(device)
+@@ -330,2 +333,0 @@
+-    device = torch.device(f"cuda:{local_rank}")
+-    torch.cuda.set_device(device)
+@@ -334 +336 @@
+-    torch.cuda.manual_seed_all(process_seed)
++    torch.npu.manual_seed_all(process_seed)
+@@ -493 +495 @@
+-        with torch.cuda.amp.autocast(enabled=enable_amp, dtype=mixed_precision_dtype):
++        with torch.autocast("npu", enabled=enable_amp, dtype=mixed_precision_dtype):
+@@ -536 +538 @@
+-        torch.cuda.empty_cache()
++        torch.npu.empty_cache()
+--- a/rescore_saved_drawbench.py
++++ b/rescore_saved_drawbench.py
+@@ -25,0 +26 @@
++import torch_npu
+@@ -704,7 +705,7 @@
+-    if not torch.cuda.is_available() or torch.cuda.device_count() != world_size:
+-        raise DrawBenchRescoreError(
+-            f"Expected exactly {world_size} CUDA devices; found {torch.cuda.device_count()}"
+-        )
+-    device = torch.device(f"cuda:{local_rank}")
+-    torch.cuda.set_device(device)
+-    dist.init_process_group("nccl", rank=rank, world_size=world_size)
++    if not torch.npu.is_available() or torch.npu.device_count() != world_size:
++        raise DrawBenchRescoreError(
++            f"Expected exactly {world_size} CUDA devices; found {torch.npu.device_count()}"
++        )
++    device = torch.device(f"npu:{local_rank}")
++    torch.npu.set_device(device)
++    dist.init_process_group("hccl", rank=rank, world_size=world_size)

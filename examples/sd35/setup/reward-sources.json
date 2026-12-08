@@ -1,0 +1,27 @@
+[
+  {
+    "repo": "openai/CLIP",
+    "commit": "d50d76daa670286dd6cacf3bcd80b5e4823fc8e1",
+    "archive_sha256": "af622a5deb23283e19c3fc38a0a295968dbc9a2515db4c1a55459267ee73caaf"
+  },
+  {
+    "repo": "open-mmlab/mmcv",
+    "commit": "4e85793e58fb220ed91be8c075396b16a385f349",
+    "archive_sha256": "b6a2c267813b1e35e772521d4a13db70b7db9fc7e1a4500d33b67255c9e37c8e"
+  },
+  {
+    "repo": "open-mmlab/mmdetection",
+    "commit": "e9cae2d0787cd5c2fc6165a6061f92fa09e48fb1",
+    "archive_sha256": "7151d6df73a1db4940b1750ce20043c0e781e9129f2e8e2362999495d9a8a047"
+  },
+  {
+    "repo": "mlfoundations/open_clip",
+    "commit": "602d4af74f86df6f2ff81ba0f0a847b0b70ad2e5",
+    "archive_sha256": "9c8899f08dc563d397698d3fa31712b22f819b175db8b205e838525c944336e8"
+  },
+  {
+    "repo": "LAION-AI/CLIP_benchmark",
+    "commit": "ee14a9a8a9bcde09d51f4a4b1dff5a75182a3596",
+    "archive_sha256": "3a5d4b11268fabaf9035086f903b8412d9769b896b24a6e505724e68a2a9c73d"
+  }
+]
