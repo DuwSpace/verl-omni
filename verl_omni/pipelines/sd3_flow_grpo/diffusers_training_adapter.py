@@ -179,3 +179,20 @@ class StableDiffusion3FlowGRPO(DiffusionModelBase):
             return_sqrt_dt=True,
         )
         return log_prob, prev_sample_mean, std_dev_t, sqrt_dt
+
+
+def __getattr__(name):
+    """Resolve model class paths serialized by workers before adapter packages were split."""
+    if name == "StableDiffusion3OfflineCFGTraining":
+        from verl_omni.pipelines.sd35_cfg_distillation.diffusers_training_adapter import (
+            StableDiffusion3OfflineCFGTraining,
+        )
+
+        return StableDiffusion3OfflineCFGTraining
+    if name == "StableDiffusion3DiffusionNFTTraining":
+        from verl_omni.pipelines.sd35_diffusion_nft.diffusers_training_adapter import (
+            StableDiffusion3DiffusionNFTTraining,
+        )
+
+        return StableDiffusion3DiffusionNFTTraining
+    raise AttributeError(name)

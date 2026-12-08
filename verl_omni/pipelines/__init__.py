@@ -49,6 +49,10 @@ from .qwen_image_flow_grpo import *  # noqa: F401, F403
 from .qwen_image_mix_grpo import *  # noqa: F401, F403
 from .sd3_dpo import *  # noqa: F401, F403
 from .sd3_flow_grpo import *  # noqa: F401, F403
+from .sd35_cfg_distillation.diffusers_training_adapter import StableDiffusion3OfflineCFGTraining
+from .sd35_cfg_distillation.vllm_omni_rollout_adapter import StableDiffusion3OfflineCFG
+from .sd35_diffusion_nft.diffusers_training_adapter import StableDiffusion3DiffusionNFTTraining
+from .sd35_diffusion_nft.vllm_omni_rollout_adapter import StableDiffusion3DiffusionNFT
 from .wan22_dance_grpo import *  # noqa: F401, F403
 
 __all__ = list(qwen3_omni.__all__)
@@ -69,3 +73,5 @@ __all__ += list(qwen_image_dual_grpo.__all__)
 __all__ += list(qwen_image_edit_flow_grpo.__all__)
 __all__ += list(boogu_image_flow_grpo.__all__)
 __all__ += list(flux_dance_grpo.__all__)
+__all__ += ["StableDiffusion3OfflineCFGTraining", "StableDiffusion3OfflineCFG"]
+__all__ += ["StableDiffusion3DiffusionNFTTraining", "StableDiffusion3DiffusionNFT"]

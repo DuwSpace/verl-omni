@@ -393,8 +393,7 @@ class StableDiffusion3PipelineWithLogProb(SD3TokenIdPromptMixin, StableDiffusion
         num_inference_steps = sampling_params.num_inference_steps or num_inference_steps
         sigmas = sampling_params.sigmas or sigmas
         max_sequence_length = sampling_params.max_sequence_length or max_sequence_length
-        if sampling_params.guidance_scale_provided:
-            guidance_scale = sampling_params.guidance_scale
+        guidance_scale = self._guidance_scale_for_request(request_batch, guidance_scale)
 
         noise_level = _coalesce_not_none(sampling_params.extra_args.get("noise_level", None), noise_level)
         sde_window_size = _coalesce_not_none(sampling_params.extra_args.get("sde_window_size", None), sde_window_size)
@@ -484,6 +483,57 @@ class StableDiffusion3PipelineWithLogProb(SD3TokenIdPromptMixin, StableDiffusion
         )
         self._num_timesteps = len(timesteps)
 
+        result = self._sample_prepared(
+            request_batch=request_batch,
+            latents=latents,
+            timesteps=timesteps,
+            prompt_embeds=prompt_embeds,
+            pooled_prompt_embeds=pooled_prompt_embeds,
+            negative_prompt_embeds=negative_prompt_embeds,
+            negative_pooled_prompt_embeds=negative_pooled_prompt_embeds,
+            prompt_embeds_mask=prompt_embeds_mask,
+            negative_prompt_embeds_mask=negative_prompt_embeds_mask,
+            guidance_scale=guidance_scale,
+            noise_level=noise_level,
+            sde_window_size=sde_window_size,
+            sde_window_range=sde_window_range,
+            sde_type=sde_type,
+            generator=generator,
+            logprobs=logprobs,
+            output_type=output_type,
+        )
+        outputs = _split_diffusion_output_by_request(
+            result,
+            request_batch,
+            num_outputs_per_prompt=num_images_per_prompt,
+        )
+        return outputs if return_batch else outputs[0]
+
+    def _guidance_scale_for_request(self, request_batch, default):
+        sampling = request_batch.sampling_params_list[0]
+        return sampling.guidance_scale if sampling.guidance_scale_provided else default
+
+    def _sample_prepared(
+        self,
+        *,
+        request_batch,
+        latents,
+        timesteps,
+        prompt_embeds,
+        pooled_prompt_embeds,
+        negative_prompt_embeds,
+        negative_pooled_prompt_embeds,
+        prompt_embeds_mask,
+        negative_prompt_embeds_mask,
+        guidance_scale,
+        noise_level,
+        sde_window_size,
+        sde_window_range,
+        sde_type,
+        generator,
+        logprobs,
+        output_type,
+    ):
         sde_window = _sample_per_sample_sde_windows(
             sde_window_size=sde_window_size,
             sde_window_range=sde_window_range,
@@ -495,13 +545,7 @@ class StableDiffusion3PipelineWithLogProb(SD3TokenIdPromptMixin, StableDiffusion
 
         if request_batch.requests[0].request_id == DUMMY_DIFFUSION_REQUEST_ID and sde_window[0][0] == sde_window[0][1]:
             output = self._decode_latents(latents, output_type)
-            result = DiffusionOutput(output=output, to_cpu=True)
-            outputs = _split_diffusion_output_by_request(
-                result,
-                request_batch,
-                num_outputs_per_prompt=num_images_per_prompt,
-            )
-            return outputs if return_batch else outputs[0]
+            return DiffusionOutput(output=output, to_cpu=True)
 
         latents, all_latents, all_log_probs, all_timesteps = self.diffuse(
             prompt_embeds,
@@ -510,7 +554,7 @@ class StableDiffusion3PipelineWithLogProb(SD3TokenIdPromptMixin, StableDiffusion
             negative_pooled_prompt_embeds,
             latents,
             timesteps,
-            do_cfg,
+            guidance_scale > 1,
             guidance_scale,
             noise_level,
             sde_window,
@@ -525,7 +569,7 @@ class StableDiffusion3PipelineWithLogProb(SD3TokenIdPromptMixin, StableDiffusion
         if output_type == "both":
             rl["latents_clean"] = latents.float()
 
-        result = rollout_output(
+        return rollout_output(
             media=output,
             trajectory_latents=all_latents,
             trajectory_log_probs=all_log_probs,
@@ -541,9 +585,16 @@ class StableDiffusion3PipelineWithLogProb(SD3TokenIdPromptMixin, StableDiffusion
             rl=rl,
             to_cpu=True,
         )
-        outputs = _split_diffusion_output_by_request(
-            result,
-            request_batch,
-            num_outputs_per_prompt=num_images_per_prompt,
-        )
-        return outputs if return_batch else outputs[0]
+
+
+def __getattr__(name):
+    """Resolve rollout paths retained by active vLLM workers after a checkout update."""
+    if name == "StableDiffusion3DiffusionNFT":
+        from verl_omni.pipelines.sd35_diffusion_nft.vllm_omni_rollout_adapter import StableDiffusion3DiffusionNFT
+
+        return StableDiffusion3DiffusionNFT
+    if name == "StableDiffusion3OfflineCFG":
+        from verl_omni.pipelines.sd35_cfg_distillation.vllm_omni_rollout_adapter import StableDiffusion3OfflineCFG
+
+        return StableDiffusion3OfflineCFG
+    raise AttributeError(name)
