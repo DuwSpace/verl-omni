@@ -44,12 +44,14 @@ bash examples/sd35/run.sh export-step500
 ## 强化学习与消融
 
 ```bash
-bash examples/sd35/run.sh rl geneval
-bash examples/sd35/run.sh rl pickscore
+bash examples/sd35/run.sh rl geneval --model student
+bash examples/sd35/run.sh rl geneval --model base
+bash examples/sd35/run.sh rl pickscore --model student
+bash examples/sd35/run.sh rl pickscore --model base
 bash examples/sd35/run.sh rl geneval --variant student-step0500-lr1e-4 actor_rollout_ref.actor.optim.lr=1e-4
 ```
 
-每行独立启动一个作业。原生训练使用 `verl_omni.trainer.main_diffusion`，在当前环境前台运行。空输出目录中，各组实验写入 `rl/experiments/<任务>/<实验名>/{data,training,results}/`。无参数变体以 `student-step0500-cfg1-lora32` 命名；已有旧目录的作业沿用原位置和恢复点。同名实验从自己的检查点恢复。不同消融请使用不同实验名。配置分别在各自的 `training/hydra/.hydra/`。历史 GuidanceNFT 上游 PickScore 使用独立入口 `upstream-pickscore 2` 或 `upstream-pickscore 8`。
+每行独立启动一个作业。原生训练使用 `verl_omni.trainer.main_diffusion`，在当前环境前台运行。空输出目录中，各组实验写入 `rl/experiments/<任务>/<实验名>/{data,training,results}/`。`--model student`（默认）从 CFG 蒸馏第 500 步的合并模型初始化，训练采样与验证均用 CFG=1。`--model base` 从 `MODEL_PATH` 的原始 SD3.5-Medium 初始化，训练采样、策略更新与验证均用 CFG=3。两组分别以自己的初始模型作为冻结 reference。默认实验名为 `student-step0500-cfg1-lora32` 和 `base-cfg3-lora32`。已有 Student 作业沿用原位置和恢复点。同名实验从自己的检查点恢复。不同消融请使用不同实验名。配置分别在各自的 `training/hydra/.hydra/`。历史 GuidanceNFT 上游 PickScore 使用独立入口 `upstream-pickscore 2` 或 `upstream-pickscore 8`。
 
 ## 实现与产物
 

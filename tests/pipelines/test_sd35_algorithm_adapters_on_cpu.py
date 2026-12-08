@@ -58,7 +58,63 @@ def test_nft_conditional_guidance_is_local_to_the_nft_rollout():
     params = SimpleNamespace(guidance_scale_provided=True, guidance_scale=3.0)
     batch = SimpleNamespace(requests=[SimpleNamespace(request_id="real")], sampling_params_list=[params])
     assert StableDiffusion3PipelineWithLogProb._guidance_scale_for_request(None, batch, 2.0) == 3.0
-    with pytest.raises(ValueError, match="guidance_scale=1"):
-        nft._guidance_scale_for_request(None, batch, 2.0)
+    assert nft._guidance_scale_for_request(None, batch, 2.0) == 3.0
     params.guidance_scale_provided = False
     assert nft._guidance_scale_for_request(None, batch, 2.0) == 1.0
+
+
+@pytest.mark.parametrize("scale,expected", [(1.0, 2.0), (3.0, 4.0)])
+def test_sd35_nft_rollout_and_training_apply_same_guidance(scale, expected):
+    """Train from the embeddings emitted by a single DPM update with known velocities."""
+    rollout = VllmOmniPipelineBase.get_class("StableDiffusion3Pipeline", "diffusion_nft")
+    adapter = DiffusionModelBase.get_class_by_name("StableDiffusion3Pipeline", "diffusion_nft")
+    state = torch.zeros(2, 1, 1, 1)
+    step = torch.tensor([1000.0])
+    mask = torch.ones(2, 1)
+    positive, negative = torch.full_like(state, 2.0), torch.ones_like(state)
+    pipe = SimpleNamespace(
+        scheduler=SimpleNamespace(sigmas=torch.tensor([1.0, 0.0])),
+        _model_dtype=lambda: torch.float32,
+        predict_noise=lambda **inputs: inputs["encoder_hidden_states"],
+        combine_cfg_noise=lambda pos, neg, weight, rescale: neg + weight * (pos - neg),
+        _decode_latents=lambda latents, _: latents,
+    )
+    cfg = SimpleNamespace(pipeline=SimpleNamespace(guidance_scale=scale))
+    result = rollout.sample_nft(
+        pipe,
+        state,
+        step,
+        positive,
+        mask,
+        mask,
+        "latent",
+        guidance_scale=scale,
+        negative=negative if scale > 1 else None,
+        negative_pooled=mask if scale > 1 else None,
+        negative_mask=mask if scale > 1 else None,
+    )
+    metadata = result.output["metadata"]
+    torch.testing.assert_close(metadata["rl"]["latents_clean"], torch.full_like(state, -expected))
+    embeds = metadata["prompt_embeddings"]
+    pos, neg = adapter.prepare_model_inputs(
+        None,
+        cfg,
+        state,
+        step,
+        embeds["prompt_embeds"],
+        mask,
+        embeds.get("negative_prompt_embeds"),
+        embeds.get("negative_prompt_embeds_mask"),
+        embeds,
+        0,
+    )
+    assert (neg is None) == (scale == 1)
+    gain = torch.tensor(1.0, requires_grad=True)
+
+    def model(**inputs):
+        return (gain * inputs["encoder_hidden_states"],)
+
+    velocity = adapter.forward(model, cfg, pos, neg)
+    torch.testing.assert_close(velocity, torch.full_like(state, expected))
+    velocity.mean().backward()
+    assert gain.grad.item() == expected

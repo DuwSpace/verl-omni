@@ -34,15 +34,30 @@ class StableDiffusion3DiffusionNFTTraining(StableDiffusion3FlowGRPO):
         micro_batch,
         step,
     ):
-        if model_config.pipeline.guidance_scale != 1.0 or negative_prompt_embeds is not None:
-            raise ValueError("Distilled SD3 DiffusionNFT requires conditional-only sampling")
-        return cls.build_transformer_inputs(
+        inputs = cls.build_transformer_inputs(
             latents=latents,
             timesteps=timesteps,
             prompt_embeds=prompt_embeds,
             pooled_prompt_embeds=micro_batch["pooled_prompt_embeds"],
-        ), None
+        )
+        negative_inputs = None
+        if model_config.pipeline.guidance_scale > 1:
+            if negative_prompt_embeds is None or micro_batch.get("negative_pooled_prompt_embeds") is None:
+                raise ValueError("SD3 DiffusionNFT CFG requires negative sequence and pooled embeddings from rollout")
+            negative_inputs = cls.build_transformer_inputs(
+                latents=latents,
+                timesteps=timesteps,
+                prompt_embeds=negative_prompt_embeds,
+                pooled_prompt_embeds=micro_batch["negative_pooled_prompt_embeds"],
+            )
+        return inputs, negative_inputs
 
     @classmethod
     def forward(cls, module, model_config, model_inputs, negative_model_inputs=None):
-        return module(**model_inputs)[0]
+        conditional = module(**model_inputs)[0]
+        if model_config.pipeline.guidance_scale > 1:
+            if negative_model_inputs is None:
+                raise ValueError("SD3 DiffusionNFT CFG requires unconditional inputs")
+            unconditional = module(**negative_model_inputs)[0]
+            return unconditional + model_config.pipeline.guidance_scale * (conditional - unconditional)
+        return conditional
