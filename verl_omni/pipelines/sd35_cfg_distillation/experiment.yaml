@@ -1,0 +1,113 @@
+model: stabilityai/stable-diffusion-3.5-medium
+base_branch: feat/ltx2-omninft-training
+npu_count: 8
+rollout_backend: vllm_omni
+training_backend: diffusers_fsdp2
+
+cfg_search:
+  scales: [1.0, 3.0, 4.5, 6.0, 7.5]
+  prompts_per_scale: 5000
+  metrics: [fid, precision, recall, clip_score, pick_score]
+  selection: equal_weight_min_max_mean
+
+data:
+  dataset: COCO-2017-Caption
+  cfg_search_prompts: 5000
+  train_trajectories: 9500
+  validation_trajectories: 500
+  final_evaluation_prompts: 5000
+  captions_per_image: 1
+  global_seed: 42
+
+generation:
+  height: 512
+  width: 512
+  num_inference_steps: 40
+  scheduler: original_model_config
+  deterministic_sampling: true
+  noise_level: 0.0
+  negative_prompt: ""
+  enable_slg: false
+  dtype: bfloat16
+
+collection:
+  collect_all_40_states: true
+  save_guided_velocity: true
+  save_conditional_velocity_train: false
+  save_conditional_velocity_val: true
+  save_prompt_embeddings: true
+  save_pooled_prompt_embeddings: true
+  save_final_latent: true
+  decode_images: false
+  storage_dtype: bfloat16
+  timestep_sigma_dtype: float32
+  trajectories_per_shard: 64
+
+training:
+  trainable: transformer_lora
+  lora_rank: 32
+  lora_alpha: 64
+  lora_dropout: 0.0
+  lora_target_modules: linear_layers_in_attention_adaln_ffn
+  merge_lora_on_final_export: true
+  epochs: 1
+  global_batch_size: 128  # 状态数，不是轨迹数
+  micro_batch_size_per_npu: 4
+  gradient_accumulation_steps: 4
+  data_parallel_size: 8
+  sequence_parallel_size: 1
+  shuffle_all_states: true
+  drop_last: false
+  student_guidance_scale: 1.0
+  loss: distill_fm_mse
+  loss_dtype: float32
+  optimizer: adamw
+  lr: 3.0e-5
+  betas: [0.9, 0.999]
+  weight_decay: 0.01
+  grad_clip: 1.0
+  lr_scheduler: constant
+  warmup_steps: 0
+  ema: false
+  gradient_checkpointing: true_if_needed
+
+validation:
+  interval_optimizer_steps: 50
+  checkpoint_interval_optimizer_steps: 250
+  num_generation_prompts: 200
+  generation_resolution: 512
+  num_inference_steps: 40
+  student_guidance_scale: 1.0
+
+final_evaluation:
+  resolutions: [512, 1024]
+  prompts_per_model_per_resolution: 5000
+  num_inference_steps: 40
+  groups: [base_cfg1, teacher_best_cfg, student_cfg1]
+  acceptance_threshold: null
+  compare_fewer_steps: false
+  standalone_backend_consistency_test: false
+
+# 新增：供未来 RL 对照复用的独立评价，不参与蒸馏决策。
+pre_rl_baseline:
+  enabled: true
+  groups: [base_cfg1, final_student_cfg1]
+  resolution: 512
+  num_inference_steps: 40
+  guidance_scale: 1.0
+  seeds: [42, 123]
+  protocol: guidancenft_public_sd35_evaluation
+  sampler: match_verified_guidancenft_evaluator
+  datasets:
+    drawbench:
+      images_per_seed: 1000
+      metrics: [pickscore, clipscore, hpsv2_1, aesthetic, imagereward]
+    geneval:
+      images_per_seed: 2212
+      metrics: [geneval]
+    ocr:
+      images_per_seed: 1018
+      metrics: [ocr]
+  use_for_cfg_selection: false
+  use_for_checkpoint_selection: false
+  launch_rl_training: false
