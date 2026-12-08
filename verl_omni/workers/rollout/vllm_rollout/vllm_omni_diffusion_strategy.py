@@ -120,6 +120,11 @@ class DiffusionStrategy(OmniStrategyBase):
             return _NPU_WORKER_EXTENSION
         return _GPU_WORKER_EXTENSION
 
+    def preprocess_engine_kwargs(self, engine_kwargs: dict[str, Any]) -> None:
+        super().preprocess_engine_kwargs(engine_kwargs)
+        # The diffusion stage consumes this AsyncOmni kwarg directly; the vLLM CLI does not accept it.
+        self._diffusion_batch_size = engine_kwargs.pop("diffusion_batch_size", None)
+
     def prepare_engine_args(self, engine_args: dict[str, Any], args: Namespace) -> None:
         # TODO(vllm-omni#7564): Drop this pin-compat shim; tracked in verl-omni#445.
         text_encoder_tp = self.server.config.text_encoder_tp_size
@@ -176,6 +181,12 @@ class DiffusionStrategy(OmniStrategyBase):
                     pipeline_cls.__name__,
                 )
                 engine_args["max_num_seqs"] = 1
+
+        diffusion_batch_size = getattr(self, "_diffusion_batch_size", None)
+        if diffusion_batch_size is not None:
+            if not 1 <= diffusion_batch_size <= int(engine_args.get("max_num_seqs") or 1):
+                raise ValueError("diffusion_batch_size must be between 1 and the effective max_num_seqs")
+            engine_args["diffusion_batch_size"] = diffusion_batch_size
 
         engine_args["enable_prompt_embed_cache"] = self.server.config.enable_prompt_embed_cache
         engine_args["prompt_embed_cache_size"] = self.server.config.prompt_embed_cache_size

@@ -708,7 +708,8 @@ def test_ar_strategy_preserves_qwen3_omni_full_without_combiner(monkeypatch):
     server._temp_deploy_ctx.cleanup()
 
 
-def test_diffusion_strategy_preserves_engine_argument_preparation(monkeypatch):
+@pytest.mark.parametrize("supports_batch", [False, True])
+def test_diffusion_strategy_preserves_engine_argument_preparation(monkeypatch, supports_batch):
     imported = []
     monkeypatch.setattr(diffusion_strategy_module, "import_external_libs", imported.append)
     monkeypatch.setattr(
@@ -716,7 +717,7 @@ def test_diffusion_strategy_preserves_engine_argument_preparation(monkeypatch):
         "get_pipeline_path",
         staticmethod(lambda **kwargs: "package.Adapter"),
     )
-    pipeline_cls = SimpleNamespace(__name__="Adapter", supports_request_batch=False)
+    pipeline_cls = SimpleNamespace(__name__="Adapter", supports_request_batch=supports_batch)
     monkeypatch.setattr(
         diffusion_strategy_module.VllmOmniPipelineBase,
         "get_class",
@@ -734,13 +735,17 @@ def test_diffusion_strategy_preserves_engine_argument_preparation(monkeypatch):
         model_config=SimpleNamespace(architecture="Architecture", algorithm="Algorithm"),
     )
     strategy = DiffusionStrategy(server)
+    cli_kwargs = {"diffusion_batch_size": 4} if supports_batch else {}
+    strategy.preprocess_engine_kwargs(cli_kwargs)
+    assert cli_kwargs == {}
     engine_args = {"max_num_seqs": 4}
 
     strategy.prepare_engine_args(engine_args, Namespace())
 
     assert imported == [["extension"]]
     assert engine_args == {
-        "max_num_seqs": 1,
+        "max_num_seqs": 4 if supports_batch else 1,
+        **({"diffusion_batch_size": 4} if supports_batch else {}),
         "text_encoder_tp_size": 1,
         "enable_dummy_pipeline": True,
         "custom_pipeline_args": {"pipeline_class": "package.Adapter"},

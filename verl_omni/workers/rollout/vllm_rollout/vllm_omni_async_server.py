@@ -253,6 +253,17 @@ class vLLMOmniHttpServer(vLLMHttpServer):
         with RLInsightLogger.trace_state(
             f"vllm_wake_up[{','.join(resolved_tags)}]", state_lane_id=f"replica_{self.replica_rank}"
         ):
+            if getattr(self.model_config, "algorithm", None) in {"offline_cfg", "diffusion_nft"} and hasattr(
+                torch, "npu"
+            ):
+                # AsyncOmni synchronizes from this Ray actor after the stage workers wake.
+                # Logical device zero is the first device in this replica's visibility mask.
+                logger.info(
+                    "Binding rollout frontend replica %s with NPU mask %s",
+                    self.replica_rank,
+                    os.environ.get("ASCEND_RT_VISIBLE_DEVICES"),
+                )
+                torch.npu.set_device(0)
             acks = await self.engine.wake_up(tags=resolved_tags)
             self._validate_acks("wake_up", acks)
             await self.engine.resume_generation()
@@ -521,6 +532,25 @@ class vLLMOmniHttpServer(vLLMHttpServer):
         return {"aborted": True, "request_id": request_id}
 
 
+class _AscendFrontendFactory:
+    """Launch the Ray frontend with its trainer's mask before CANN is imported."""
+
+    def __init__(self, server_class):
+        self.server_class = server_class
+
+    def options(self, **options):
+        # Upstream passes the replica's device list as a constructor argument.
+        # CANN can cache the mapping before the constructor runs.
+        def launch(**arguments):
+            env = options.setdefault("runtime_env", {}).setdefault("env_vars", {})
+            env["ASCEND_RT_VISIBLE_DEVICES"] = arguments["cuda_visible_devices"]
+            return self.server_class.options(**options).remote(**arguments)
+
+        from types import SimpleNamespace
+
+        return SimpleNamespace(remote=launch)
+
+
 class vLLMOmniReplica(vLLMReplica):
     def __init__(
         self,
@@ -536,6 +566,8 @@ class vLLMOmniReplica(vLLMReplica):
             replica_rank, config, model_config, gpus_per_node, is_reward_model, is_teacher_model, name_suffix
         )
         self.server_class = ray.remote(vLLMOmniHttpServer)
+        if getattr(model_config, "algorithm", None) in {"offline_cfg", "diffusion_nft"} and hasattr(torch, "npu"):
+            self.server_class = _AscendFrontendFactory(self.server_class)
 
     def _get_server_name_prefix(self) -> str:
         return "vllm_omni_"
