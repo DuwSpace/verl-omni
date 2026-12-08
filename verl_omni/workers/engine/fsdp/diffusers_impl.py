@@ -16,6 +16,7 @@
 import gc
 import json
 import logging
+import math
 import os
 import warnings
 from abc import ABC, abstractmethod
@@ -1174,6 +1175,140 @@ class PPODiffusersFSDPEngine(DiffusersFSDPEngine):
         }
 
         return loss, output
+
+
+@EngineRegistry.register(model_type="diffusion_distill_model", backend=["fsdp2"], device=["npu"])
+class DistillDiffusersFSDPEngine(DiffusersFSDPEngine):
+    """Offline CFG LoRA updates, with one conditional forward per state."""
+
+    def _build_lora_module(self, module):
+        cfg = self.model_config
+        if cfg.lora_rank <= 0 or cfg.lora_alpha <= 0 or cfg.lora_adapter_path:
+            raise ValueError("offline CFG requires a fresh adapter with positive rank and alpha")
+        targets = DiffusionModelBase.get_class(cfg).lora_targets(module)
+        module.requires_grad_(False)
+        dropout = cfg.lora.get("dropout", 0.0)
+        module = super()._build_lora_module(module, target_modules=list(targets), lora_dropout=dropout)
+        expected = {f"{name}.lora_{side}.default.weight" for name in targets for side in ("A", "B")}
+        actual = {name for name, p in module.named_parameters() if p.requires_grad}
+        if actual != expected or module.peft_config["default"].lora_dropout != dropout:
+            raise ValueError("trainable LoRA parameters or dropout differ from the experiment")
+        if self.rank == 0:
+            logger.info("Offline CFG LoRA targets: %s; trainable tensors: %s", targets, sorted(actual))
+        return module
+
+    def optimizer_step(self):
+        grad_norm = super().optimizer_step()
+        if not math.isfinite(grad_norm):
+            raise FloatingPointError("AdamW skipped a nonfinite offline CFG update")
+        return grad_norm
+
+    def save_checkpoint(
+        self, local_path, hdfs_path=None, global_step=0, max_ckpt_to_keep=None, *, export_final_adapter=False, **kwargs
+    ):
+        super().save_checkpoint(local_path, hdfs_path, global_step, max_ckpt_to_keep, **kwargs)
+        if not export_final_adapter:
+            return
+        from pathlib import Path
+
+        from safetensors.torch import save_file
+
+        # All ranks must materialize DTensors in the same order.
+        factors = {}
+        for name, param in sorted(self.module.named_parameters(), key=lambda item: item[0]):
+            if not param.requires_grad:
+                continue
+            if not name.endswith((".lora_A.default.weight", ".lora_B.default.weight")):
+                raise ValueError(f"unexpected trainable final tensor: {name}")
+            tensor = param.detach()
+            if isinstance(tensor, DTensor):
+                tensor = tensor.to(get_device_id()).full_tensor()
+            if self.rank == 0:
+                factors[name] = tensor.cpu().contiguous()
+        if self.rank == 0:
+            path = Path(local_path) / "final_lora.safetensors"
+            tmp = path.with_suffix(".tmp")
+            metadata = {
+                "step": str(global_step),
+                "rank": str(self.model_config.lora_rank),
+                "alpha": str(self.model_config.lora_alpha),
+                "dropout": f"{self.model_config.lora.get('dropout', 0.0):g}",
+            }
+            save_file(factors, str(tmp), metadata=metadata)
+            tmp.replace(path)
+        torch.distributed.barrier()
+
+    def _build_optimizer(self, module):
+        from verl.workers.config.optimizer import build_optimizer
+
+        if not self._is_lora:
+            raise ValueError("offline CFG requires LoRA")
+        params = [p for p in module.parameters() if p.requires_grad]
+        optimizer = build_optimizer(params, self.optimizer_config)
+        if {id(p) for g in optimizer.param_groups for p in g["params"]} != {id(p) for p in params}:
+            raise ValueError("optimizer scope differs from the adapter parameters")
+        return optimizer
+
+    def forward_backward_batch(self, data, loss_function, forward_only=False):
+        if data["timesteps"].shape[1:] != (1,):
+            raise ValueError("each offline row represents one sampled state")
+        return self._run_forward_backward_batch(data, loss_function, forward_only, timesteps_key="timesteps")
+
+    def prepare_model_inputs(self, micro_batch, step):
+        adapter = DiffusionModelBase.get_class(self.model_config)
+        inputs, _ = adapter.prepare_model_inputs(
+            self.module,
+            self.model_config,
+            micro_batch["latents"],
+            micro_batch["timesteps"],
+            micro_batch["prompt_embeds"],
+            None,
+            None,
+            None,
+            micro_batch,
+            step,
+        )
+        return inputs
+
+    def prepare_model_outputs(self, output, micro_batch):
+        return {"noise_pred": output.float()}
+
+    def forward_step(self, micro_batch, loss_function, forward_only, step):
+        adapter = DiffusionModelBase.get_class(self.model_config)
+        inputs = self.prepare_model_inputs(micro_batch, step)
+        pred = self.prepare_model_outputs(adapter.forward(self.module, self.model_config, inputs), micro_batch)
+        target = micro_batch["teacher_noise_pred"][:, step].detach().float()
+        if pred["noise_pred"].shape != target.shape:
+            raise ValueError("velocity/target shape mismatch")
+        if loss_function is None and forward_only:
+            cond = micro_batch["conditional_noise_pred"][:, step].float()
+            student = pred["noise_pred"]
+            ds, dg = student - cond, target - cond
+            axes = tuple(range(1, student.ndim))
+            # NPU FP32 per-state reductions; aggregate states/ranks in FP64 on driver.
+            pred = {
+                "diagnostic_sums": torch.stack(
+                    [
+                        torch.full_like(student.flatten(1)[:, 0], student[0].numel()),
+                        (student - target).square().sum(axes),
+                        ds.square().sum(axes),
+                        dg.square().sum(axes),
+                        (ds * dg).sum(axes),
+                    ],
+                    dim=-1,
+                )
+            }
+            loss, metrics = target.new_zeros(()), {}
+        else:
+            accumulation = tu.get_non_tensor_data(micro_batch, "gradient_accumulation_steps", default=None)
+            if not isinstance(accumulation, int) or accumulation < 1:
+                raise ValueError("Expected the actual gradient accumulation count for this update")
+            data = tu.get_tensordict({"teacher_noise_pred": target})
+            tu.assign_non_tensor(data, sp_size=1, gradient_accumulation_steps=accumulation)
+            loss, metrics = loss_function(model_output=pred, data=data, dp_group=self.get_data_parallel_group())
+        if not forward_only:
+            metrics["peak_allocated_bytes"] = torch.npu.max_memory_allocated()
+        return loss, {"model_output": pred, "loss": loss.detach().item(), "metrics": metrics}
 
 
 @EngineRegistry.register(model_type="diffusion_dpo_model", backend=["fsdp", "fsdp2"], device=["cuda", "npu"])

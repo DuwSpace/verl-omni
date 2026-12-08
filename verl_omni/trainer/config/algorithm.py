@@ -22,7 +22,25 @@ from verl.trainer.config.algorithm import AlgoConfig, RolloutCorrectionConfig
 
 from verl_omni.trainer.diffusion.diffusion_trainer_utils import OLD_POLICY_DECAY_SCHEDULES
 
-__all__ = ["DiffusionAlgoConfig", "OmniAlgoConfig", "RolloutCorrectionConfig"]
+__all__ = ["DiffusionAlgoConfig", "OmniAlgoConfig", "OfflineCFGConfig", "RolloutCorrectionConfig"]
+
+
+@dataclass
+class OfflineCFGConfig(BaseConfig):
+    """Inputs shared by the offline CFG data loader, validation and checkpoint writer."""
+
+    # Persistent directory containing the recorded trajectory manifests.
+    run: str = "???"
+    # Git revision used to bind new training checkpoints.
+    code_commit: str = "???"
+    # Local validation scoring models and processor.
+    clip: str = "???"
+    pick: str = "???"
+    pick_processor: str = "???"
+    # Override the checkpoint destination when testing recovery.
+    training_output: Optional[str] = None
+    # Run the short, isolated eight-rank validation protocol.
+    smoke: bool = False
 
 
 @dataclass

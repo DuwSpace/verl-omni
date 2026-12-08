@@ -203,6 +203,8 @@ class TaskRunner:
             if not hasattr(Role, "Actor"):
                 raise ValueError("Separate training without colocated rollout requires verl Role.Actor support.")
             role = Role.Actor
+        elif config.algorithm.trainer_type == "offline_cfg":
+            role = Role.ActorRollout
         elif config.algorithm.sample_source == "offline":
             if not hasattr(Role, "Actor"):
                 raise ValueError("Offline training without rollout requires verl Role.Actor support.")
@@ -318,6 +320,20 @@ class TaskRunner:
 
         # Add a reference policy worker if KL loss is used.
         self.add_ref_policy_worker(config, actor_rollout_cls)
+
+        if config.algorithm.trainer_type == "offline_cfg":
+            from verl_omni.pipelines.sd35_cfg_distillation.offline_trainer import OfflineDistillRayTrainer
+
+            trainer = OfflineDistillRayTrainer(
+                config=config,
+                tokenizer=None,
+                role_worker_mapping=self.role_worker_mapping,
+                resource_pool_manager=self.init_resource_pool_mgr(config),
+                ray_worker_group_cls=ray_worker_group_cls,
+            )
+            trainer.init_workers()
+            trainer.fit()
+            return
 
         # Resolve the model path to an on-disk directory (downloads from HDFS or HF Hub
         # if necessary). `use_shm` enables shared-memory copy for faster reloads.

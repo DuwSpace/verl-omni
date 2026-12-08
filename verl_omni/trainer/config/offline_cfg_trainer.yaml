@@ -1,0 +1,18 @@
+defaults:
+  - diffusion_trainer
+  - _self_
+
+actor_rollout_ref:
+  model:
+    lora:
+      dropout: 0.0
+
+offline_cfg:
+  _target_: verl_omni.trainer.config.OfflineCFGConfig
+  run: ???
+  code_commit: ???
+  clip: ???
+  pick: ???
+  pick_processor: ???
+  training_output: null
+  smoke: false

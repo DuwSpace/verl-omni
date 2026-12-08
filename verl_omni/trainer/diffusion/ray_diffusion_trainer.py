@@ -423,6 +423,9 @@ class BaseRayDiffusionTrainer(ABC):
                         "Online colocated training requires role_worker_mapping to contain "
                         "Role.ActorRollout or Role.ActorRolloutRef."
                     )
+        elif config.algorithm.trainer_type == "offline_cfg":
+            if not self.hybrid_engine or Role.ActorRollout not in role_worker_mapping:
+                raise ValueError("Offline CFG validation requires a colocated ActorRollout.")
         elif Role.Actor not in role_worker_mapping:
             raise ValueError("Offline training requires role_worker_mapping to contain Role.Actor.")
 

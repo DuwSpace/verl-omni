@@ -177,6 +177,7 @@ class TrainingWorker(Worker, DistProfilerExtension):
         elif self.config.model_type in (
             "diffusion_model",
             "diffusion_dpo_model",
+            "diffusion_distill_model",
             "diffusion_nft_model",
             "omni_nft_model",
         ):
@@ -511,8 +512,8 @@ class TrainingWorker(Worker, DistProfilerExtension):
         return final_output
 
     @register(dispatch_mode=Dispatch.ONE_TO_ALL)
-    def save_checkpoint(self, local_path, hdfs_path=None, global_step=0, max_ckpt_to_keep=None):
-        return self.engine.save_checkpoint(local_path, hdfs_path, global_step, max_ckpt_to_keep)
+    def save_checkpoint(self, local_path, hdfs_path=None, global_step=0, max_ckpt_to_keep=None, **kwargs):
+        return self.engine.save_checkpoint(local_path, hdfs_path, global_step, max_ckpt_to_keep, **kwargs)
 
     @register(dispatch_mode=Dispatch.ONE_TO_ALL)
     def load_checkpoint(self, local_path, hdfs_path=None, del_local_after_load=False):
@@ -631,6 +632,7 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
         is_diffusion = model_config.get("model_type", "language_model") in (
             "diffusion_model",
             "diffusion_dpo_model",
+            "diffusion_distill_model",
             "diffusion_nft_model",
             "omni_nft_model",
         )
@@ -936,6 +938,24 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
         return result
 
     @register(dispatch_mode=Dispatch.ONE_TO_ALL)
+    def offline_cfg_parameter_hashes(self):
+        """Return per-rank byte digests before/after the two-update offline smoke."""
+        import hashlib
+
+        if self.config.model.get("algorithm") != "offline_cfg":
+            raise ValueError("offline smoke requires the offline CFG actor")
+        digests = {key: hashlib.sha256() for key in ("trainable", "frozen")}
+        for name, param in sorted(self.actor.engine.module.named_parameters()):
+            shard = param.detach()
+            if hasattr(shard, "to_local"):
+                shard = shard.to_local()
+            key = "trainable" if param.requires_grad else "frozen"
+            digests[key].update(name.encode())
+            raw = shard.contiguous().view(torch.uint8).cpu().numpy()
+            digests[key].update(memoryview(raw).cast("B"))
+        return {key: h.hexdigest() for key, h in digests.items()}
+
+    @register(dispatch_mode=Dispatch.ONE_TO_ALL)
     def get_lora_weight_checksum(self):
         """Return a lightweight checksum of the actor's LoRA adapter weights.
 
@@ -1039,9 +1059,9 @@ class ActorRolloutRefWorker(Worker, DistProfilerExtension):
         self.actor.load_checkpoint(local_path, hdfs_path, del_local_after_load)
 
     @register(dispatch_mode=Dispatch.ONE_TO_ALL)
-    def save_checkpoint(self, local_path, hdfs_path=None, global_step=0, max_ckpt_to_keep=None):
+    def save_checkpoint(self, local_path, hdfs_path=None, global_step=0, max_ckpt_to_keep=None, **kwargs):
         assert "actor" in self.role, "save_checkpoint only support actor role"
-        self.actor.save_checkpoint(local_path, hdfs_path, global_step, max_ckpt_to_keep)
+        self.actor.save_checkpoint(local_path, hdfs_path, global_step, max_ckpt_to_keep, **kwargs)
 
     @register(dispatch_mode=Dispatch.ONE_TO_ALL, blocking=False)
     async def update_weights(self, global_steps: int = None, mode: str = "auto"):
