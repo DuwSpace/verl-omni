@@ -7,7 +7,7 @@ model=student
 variant=""
 while (( $# )); do
     case $1 in
-        --model) model=${2:?choose student, base or dmd}; shift 2 ;;
+        --model) model=${2:?choose student or base}; shift 2 ;;
         --variant) variant=${2:?supply an experiment name}; shift 2 ;;
         *) break ;;
     esac
@@ -17,11 +17,6 @@ if [[ -n $variant && ( ! $variant =~ ^[a-z0-9][a-z0-9_-]*$ || $variant == base-c
     exit 2
 fi
 case $model in
-    dmd)
-        model_path=${DMD_MODEL_PATH:?set DMD_MODEL_PATH to the exported few-step generator}
-        test -s "$model_path/provenance.json"
-        guidance_scale=1.0
-        model_run=dmd-cfg1-lora32 ;;
     student)
         model_path="$output/rl-pickscore-step0500-output/student"
         if [[ ! -d "$model_path" ]]; then model_path="$output/cfg-distillation/results/student-step0500"; fi
@@ -31,7 +26,7 @@ case $model in
         model_path=${MODEL_PATH:-/model}
         guidance_scale=3.0
         model_run=base-cfg3-lora32 ;;
-    *) echo "Unknown model: $model (choose student, base or dmd)" >&2; exit 2 ;;
+    *) echo "Unknown model: $model (choose student or base)" >&2; exit 2 ;;
 esac
 upstream=/assets/GuidanceNFT/sd35/baselines/diffusion_nft/upstream
 prompts="$upstream/dataset/$task"
@@ -72,7 +67,7 @@ else
 fi
 data_dir="$run"
 experiment_name="sd35_${task}_step500"
-if [[ $model == dmd || $model == base || -n $variant || ! -d "$run" ]]; then
+if [[ $model == base || -n $variant || ! -d "$run" ]]; then
     name=$model_run
     if [[ -n $variant ]]; then
         name=$variant

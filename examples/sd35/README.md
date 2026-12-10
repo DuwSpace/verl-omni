@@ -58,9 +58,3 @@ bash examples/sd35/run.sh rl geneval --variant student-step0500-lr1e-4 actor_rol
 CFG 选择、轨迹采集、蒸馏与固定协议评价见 [sd35_cfg_distillation](../../verl_omni/pipelines/sd35_cfg_distillation/)。RL 数据转换和上游适配见 [sd35_diffusion_nft](../../verl_omni/pipelines/sd35_diffusion_nft/)。框架训练器和奖励执行器沿用各自的原生入口。
 
 正式指标、配对样本、检查点与结果清单按阶段写入持久化输出，详见[蒸馏说明](../cfg_distillation/sd35/README.md)。运行监控、并发测速和曲线绘制由使用者按需在仓库外执行。
-
-## Few-step DMD and PickScore RL
-
-Run `bash examples/sd35/run.sh dmd-pickscore` inside the prepared SD3.5 environment. The recipe reads the merged step-500 Student and the training prompt embeddings under `/output/cfg-distillation`. The original SD3.5 model at `MODEL_PATH` provides both positive and empty-prompt predictions for the frozen CFG=3 teacher. A separate conditional fake-score LoRA takes two denoising updates per generator update. The conditional generator uses the same flow schedule and DPM-Solver++(2M) implementation as the subsequent DiffusionNFT rollout.
-
-`DMD_WORLD_SIZE` selects the number of allocated NPUs (default 4), `DMD_UPDATES` sets the generator update budget (default 500), and `DMD_SAMPLING_STEPS` sets the number of denoising steps throughout (default 4). The generator starts from the existing CFG-distilled Student. Teacher and fake-score backbone weights stay frozen. Every 50 generator updates the trainer saves both adapters and optimizers. The merged generator pipeline is exported under `/output/dmd/`. PickScore RL starts from that export with fresh LoRA adapters, trains for 50 updates and validates every 10 updates. Training and validation both use CFG=1.
