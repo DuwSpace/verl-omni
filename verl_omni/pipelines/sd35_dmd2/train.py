@@ -111,6 +111,8 @@ def train(args):
         teacher=str(args.base),
     )
     checkpoint = args.output / "resume.pt"
+    nft = None
+    saved_nft = None
     start = 0
     if checkpoint.exists():
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
@@ -122,6 +124,9 @@ def train(args):
         go.load_state_dict(state["go"])
         co.load_state_dict(state["co"])
         start = state["step"]
+        saved_nft = state.get("nft")
+        if args.joint_loss == "diffusion_nft" and start > args.distill_steps and saved_nft is None:
+            raise ValueError("Missing old and reference policies for NFT resume")
         del state
     if start == 0:
         evaluate(0, val_samples, gen.module, pref, device, keys)
@@ -129,6 +134,13 @@ def train(args):
     for step in range(start, total):
         torch.manual_seed(42 + step * world + rank)
         joint = step >= args.distill_steps
+        use_nft = step >= args.distill_steps and args.joint_loss == "diffusion_nft"
+        nft_metrics = {}
+        if use_nft and nft is None:
+            from verl_omni.pipelines.sd35_diffusion_nft.joint import JointNFT
+
+            nft = JointNFT(gen.module, saved_nft)
+            saved_nft = None
         for phase in range(args.critic_steps + 1):
             ordinal = (step * (args.critic_steps + 1) + phase) * world + rank
             shard, i, caption = train_samples[ordinal % len(train_samples)]
@@ -169,11 +181,18 @@ def train(args):
             (direction,) = torch.autograd.grad(gan_loss, probe)
             gan = gan_loss.detach() + ((noisy - noisy.detach()) * direction.detach()).sum()
             objective = dm_loss + args.gan_weight * gan
-            with torch.set_grad_enabled(joint):
-                reward = pref(clean, caption)
-            if joint:
-                objective = objective - args.reward_weight * reward
-            norm = update(objective, gen, go)
+            if use_nft:
+                joint_step = step + 1 - args.distill_steps
+                sample = train_samples[(joint_step - 1) % len(train_samples)]
+                norm, reward, objective, nft_metrics = nft.update(
+                    gen, go, objective, pref, sample, keys, joint_step, args.reward_weight
+                )
+            else:
+                with torch.set_grad_enabled(joint):
+                    reward = pref(clean, caption)
+                if joint:
+                    objective = objective - args.reward_weight * reward
+                norm = update(objective, gen, go)
             metrics = torch.stack(
                 [v.detach().float() for v in (dm_loss, gan_loss, score_loss, disc_loss, reward * 26, objective)]
             )
@@ -189,7 +208,10 @@ def train(args):
                 )
             )
             print(
-                json.dumps(dict(step=finished, stage="joint" if joint else "dmd2", grad_norm=norm, **row)), flush=True
+                json.dumps(
+                    dict(step=finished, stage="joint" if joint else "dmd2", grad_norm=norm, **row, **nft_metrics)
+                ),
+                flush=True,
             )
         if (
             finished in (args.distill_steps, total)
@@ -206,6 +228,7 @@ def train(args):
                     generator=get_peft_model_state_dict(gen.module.net),
                     score=get_peft_model_state_dict(critic.module.score),
                     head=critic.module.head.state_dict(),
+                    nft=nft.state_dict() if nft is not None else None,
                     go=go.state_dict(),
                     co=co.state_dict(),
                 ),
@@ -228,6 +251,7 @@ def train(args):
                     **configuration,
                     joint_steps=args.joint_steps,
                     algorithm="DMD2",
+                    joint_loss=args.joint_loss,
                     reward="PickScore",
                     teacher_cfg=3,
                     inference_cfg=1,
@@ -249,5 +273,6 @@ if __name__ == "__main__":
     parser.add_argument("--joint-steps", type=int, default=1000)
     parser.add_argument("--critic-steps", type=int, default=10)
     parser.add_argument("--gan-weight", type=float, default=0.01)
+    parser.add_argument("--joint-loss", choices=("diffusion_nft", "refl"), default="diffusion_nft")
     parser.add_argument("--reward-weight", type=float, default=1.0)
     train(parser.parse_args())

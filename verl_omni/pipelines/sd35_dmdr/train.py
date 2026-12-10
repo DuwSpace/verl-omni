@@ -55,7 +55,9 @@ class Generator(torch.nn.Module):
         self.net = net
         self.sigmas = sigmas
 
-    def forward(self, state, condition, selected, full_trajectory):
+    def forward(self, state, condition, selected, full_trajectory, nft_sigma=None):
+        if nft_sigma is not None:
+            return velocity(self.net, state, nft_sigma, condition)
         previous = None
         # Backward simulation supplies the state for a randomly selected denoiser call.
         for index, sigma in enumerate(self.sigmas[:-1]):
@@ -139,6 +141,8 @@ def main(args):
     torch.manual_seed(42 + rank)
     args.output.mkdir(parents=True, exist_ok=True)
     checkpoint = args.output / "resume.pt"
+    nft = None
+    saved_nft = None
     start = 0
     if checkpoint.exists():
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
@@ -149,6 +153,9 @@ def main(args):
         go.load_state_dict(state["go"])
         fo.load_state_dict(state["fo"])
         start = state["step"]
+        saved_nft = state.get("nft")
+        if args.joint_loss == "diffusion_nft" and start > args.cold_steps and saved_nft is None:
+            raise ValueError("Missing old and reference policies for NFT resume")
         del state
     if start == 0:
         evaluate(0, validation, gen.module, preference, device, condition_keys)
@@ -156,6 +163,13 @@ def main(args):
         torch.manual_seed(42 + step * dist.get_world_size() + rank)
         cold = step < args.cold_steps
         remaining = max(0.0, 1 - step / max(args.cold_steps - 1, 1)) if cold else 0.0
+        use_nft = step >= args.cold_steps and args.joint_loss == "diffusion_nft"
+        nft_metrics = {}
+        if use_nft and nft is None:
+            from verl_omni.pipelines.sd35_diffusion_nft.joint import JointNFT
+
+            nft = JointNFT(gen.module, saved_nft)
+            saved_nft = None
         for phase in range(3):
             ordinal = (3 * step + phase) * dist.get_world_size() + rank
             shard, i, prompt = samples[ordinal % len(samples)]
@@ -189,15 +203,22 @@ def main(args):
                 if bad:
                     raise FloatingPointError("Nonfinite distribution-matching gradient")
             loss, _ = dmd_surrogate_loss(clean, grad)
-            with torch.set_grad_enabled(not cold):
-                reward = preference(final_latent if cold else clean, prompt)
-            if cold:
-                beta = reward.detach().clone()
-                dist.all_reduce(beta, op=dist.ReduceOp.MAX)
-                objective = (reward.detach() / beta.clamp_min(1e-6)).exp() * loss
+            if use_nft:
+                joint_step = step + 1 - args.cold_steps
+                sample = samples[(joint_step - 1) % len(samples)]
+                norm, reward, objective, nft_metrics = nft.update(
+                    gen, go, loss, preference, sample, condition_keys, joint_step, args.reward_weight
+                )
             else:
-                objective = loss - args.reward_weight * reward
-            norm = update(objective, gen, go)
+                with torch.set_grad_enabled(not cold):
+                    reward = preference(final_latent if cold else clean, prompt)
+                if cold:
+                    beta = reward.detach().clone()
+                    dist.all_reduce(beta, op=dist.ReduceOp.MAX)
+                    objective = (reward.detach() / beta.clamp_min(1e-6)).exp() * loss
+                else:
+                    objective = loss - args.reward_weight * reward
+                norm = update(objective, gen, go)
             metrics = torch.stack([loss.detach(), critic_loss.detach(), reward.detach(), objective.detach()]).float()
             dist.all_reduce(metrics, op=dist.ReduceOp.SUM)
             metrics /= dist.get_world_size()
@@ -212,6 +233,7 @@ def main(args):
                         pickscore=26 * metrics[2].item(),
                         objective=metrics[3].item(),
                         grad_norm=norm,
+                        **nft_metrics,
                     )
                 ),
                 flush=True,
@@ -232,6 +254,7 @@ def main(args):
                     sigmas=schedule.sigmas.tolist(),
                     generator=get_peft_model_state_dict(gen.module.net),
                     fake=get_peft_model_state_dict(fake.module),
+                    nft=nft.state_dict() if nft is not None else None,
                     go=go.state_dict(),
                     fo=fo.state_dict(),
                 ),
@@ -255,6 +278,7 @@ def main(args):
                     inference_steps=args.inference_steps,
                     cold_steps=args.cold_steps,
                     joint_steps=args.joint_steps,
+                    joint_loss=args.joint_loss,
                     reward="PickScore",
                     reward_weight=args.reward_weight,
                     fake_updates=2 * updates,
@@ -274,6 +298,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--cold-steps", type=int, required=True)
     parser.add_argument("--joint-steps", type=int, required=True)
+    parser.add_argument("--joint-loss", choices=("diffusion_nft", "refl"), default="diffusion_nft")
     parser.add_argument("--reward-weight", type=float, default=1.0)
     parser.add_argument("--inference-steps", type=int, default=4)
     main(parser.parse_args())
