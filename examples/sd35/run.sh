@@ -15,10 +15,11 @@ export DIFFUSION_NFT_CLIPSCORE_MODEL_DIR=${DIFFUSION_NFT_CLIPSCORE_MODEL_DIR:-/a
 export DIFFUSION_NFT_PICKSCORE_PROCESSOR_DIR=${DIFFUSION_NFT_PICKSCORE_PROCESSOR_DIR:-/assets/pick-processor} DIFFUSION_NFT_BERT_TOKENIZER_DIR=${DIFFUSION_NFT_BERT_TOKENIZER_DIR:-/assets/bert-tokenizer}
 export DIFFUSION_NFT_OCR_DET_MODEL_DIR=${DIFFUSION_NFT_OCR_DET_MODEL_DIR:-/assets/ocr/det} DIFFUSION_NFT_OCR_REC_MODEL_DIR=${DIFFUSION_NFT_OCR_REC_MODEL_DIR:-/assets/ocr/rec-en} DIFFUSION_NFT_OCR_CLS_MODEL_DIR=${DIFFUSION_NFT_OCR_CLS_MODEL_DIR:-/assets/ocr/cls}
 case $task in
+    dmdr) exec bash examples/dmdr/sd35/run.sh "$@" ;;
     distill) exec bash "$cfg/run_all.sh" "$@" ;;
     export-step500) exec python3 -m sd35_cfg_distillation.export_step500 "$@" ;;
     rl) exec bash "$rl/run_nft.sh" "$@" ;;
     upstream-pickscore) exec bash "$rl/upstream_pickscore/train.sh" "$@" ;;
-    -h|--help) echo 'Usage: run.sh {distill [--smoke|--resume|--stage STAGE] | export-step500 | rl {geneval|pickscore} [--model {student|base}] [--variant NAME] [Hydra overrides] | upstream-pickscore [2|8]}' ;;
+    -h|--help) echo 'Usage: run.sh {dmdr | distill [--smoke|--resume|--stage STAGE] | export-step500 | rl {geneval|pickscore} [--model {student|base}] [--variant NAME] [Hydra overrides] | upstream-pickscore [2|8]}' ;;
     *) echo "Unknown SD3.5 task: $task" >&2; exit 2 ;;
 esac
