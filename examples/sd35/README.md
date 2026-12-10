@@ -64,3 +64,9 @@ CFG 选择、轨迹采集、蒸馏与固定协议评价见 [sd35_cfg_distillatio
 在已准备好的 SD3.5 环境中执行 `bash examples/sd35/run.sh dmdr`。默认从 CFG 蒸馏第 500 步 Student 初始化，在 8 张 NPU 上用四步采样训练。冷启动中使用整条采样轨迹的 PickScore、跨卡批次最大奖励归一化的指数权重、动态 Teacher LoRA 缩放和逐步退火的重加噪。第二阶段使用 DMD 代理损失和经 VAE、冻结 PickScore 回传的 ReFL 奖励联合更新。两阶段均持续训练 fake-score 网络。
 
 `DMDR_COLD_STEPS` 默认 500，`DMDR_JOINT_STEPS` 默认 50，`DMDR_WORLD_SIZE` 默认 8。联合损失中的奖励使用 PickScore / 26，系数 `DMDR_REWARD_WEIGHT` 默认 1。日志输出原始 PickScore。验证从第 0 步开始，固定 64 条留出的 COCO 提示词和相同噪声，在冷启动每 100 步、阶段边界及联合训练每 10 步执行。日志、恢复检查点和最终合并模型写入 `$OUTPUT_DIR/dmdr/pickscore/` 下对应实验目录。
+
+## SD3.5-Medium DMD2 与 PickScore
+
+执行 `bash examples/sd35/run.sh dmd2`。默认在八卡上先完成 200 次 DMD2 生成器更新，再保留分布匹配、真假图像对抗损失和 critic 更新，额外联合可微 PickScore 训练 1,000 步。模型从 CFG 蒸馏第 500 步 Student 初始化；教师使用原始 SD3.5-Medium、CFG=3，学生以 CFG=1 采样。真实图像取自 COCO train2017，对应提示词及条件嵌入来自同一训练条目。
+
+此 flow/DiT 适配复用四步 DPM-Solver++ 后向模拟，在 fake-score 网络的末端图像 token 上添加判别头，每次生成器更新前执行 10 次 critic 更新。生成器对抗项权重为 0.01；联合阶段奖励项为负的 PickScore / 26，权重为 1。固定 64 条验证提示词、种子及评价频率与 DMDR 相同。每 50 步原子保存恢复检查点，另保留蒸馏阶段结束时的检查点。最终合并后的 Diffusers 模型位于对应实验的 `model/`。运行参数见 `examples/dmd2/sd35/run.sh`。方法参考 [DMD2](https://arxiv.org/abs/2405.14867)。
